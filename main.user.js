@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BaySpark Helper
 // @namespace    bayspark-helper
-// @version      1.64
+// @version      1.65
 // @description  BaySpark商品管理画面の一括処理を補助するツール
 // @match        https://bridgemencalendar.com/*
 // @run-at       document-idle
@@ -546,7 +546,7 @@ TASK: From the provided reference data, extract two things:
        D  = Serious damage or defects. Requires repair. Sold as-is.
 
      Step 1 — identify the worst negative indicator and map to initial grade:
-       No negative indicators at all                                      → B
+       No negative indicators at all                                      → AB
        "未使用", "新品", "新品同様", "unused", "new"                      → S
        "ほぼ未使用", "極めて少ない使用感", "almost unused", "near mint"   → A
        "小傷", "薄いスレ", "軽微な使用感", "minor scratches", "light wear" → AB
