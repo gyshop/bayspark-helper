@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BaySpark Helper
 // @namespace    bayspark-helper
-// @version      1.65
+// @version      1.66
 // @description  BaySpark商品管理画面の一括処理を補助するツール
 // @match        https://bridgemencalendar.com/*
 // @run-at       document-idle
@@ -1435,10 +1435,6 @@ RANK: [grade]`;
     const buttonDefs = [
       ['🚀 一括処理', wrapAction('一括処理', runBatchProcess)],
       ['🏷 SKUのみ入力', wrapAction('SKUのみ入力', runSkuOnly)],
-      ['📦 Shippingのみ設定', wrapAction('Shippingのみ設定', runShippingAssignment)],
-      ['👜 カテゴリのみ変更', wrapAction('カテゴリのみ変更', runCategoryChange)],
-      ['📝 Item Specificsのみ作成', wrapAction('Item Specificsのみ作成', runItemSpecifics)],
-      ['💰 販売価格提案のみ', wrapAction('販売価格提案のみ', runPriceSuggestion)],
       ['📋 Item Specifics NA入力', wrapAction('Item Specifics NA入力', runFillNaSpecifics)],
       ['🤖 AIコンディション入力', wrapAction('AIコンディション入力', runAiConditionInput)],
       ['🤖 AI一括（選択商品）', wrapAction('AI一括コンディション入力', runBulkAiConditionInput)],
