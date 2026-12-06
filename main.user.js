@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BaySpark Helper
 // @namespace    bayspark-helper
-// @version      1.66
+// @version      1.67
 // @description  BaySpark商品管理画面の一括処理を補助するツール
 // @match        https://bridgemencalendar.com/*
 // @run-at       document-idle
@@ -26,6 +26,7 @@
     specificsWaitMs: 8000,
     claudeApiKey: '',
     rankSystemName: 'Rank',
+    skuPrefix: 'AI',
   };
 
   function loadSettings() {
@@ -1211,7 +1212,7 @@ RANK: [grade]`;
   }
 
   function promptSkuInfo() {
-    const defaultSkuCode = pendingSkuInfo ? pendingSkuInfo.skuCode : `AI${getTodayCode()}`;
+    const defaultSkuCode = pendingSkuInfo ? pendingSkuInfo.skuCode : `${settings.skuPrefix}${getTodayCode()}`;
     const skuCode = window.prompt('SKUコードを入力してください', defaultSkuCode);
     if (skuCode === null) return null;
 
@@ -1369,6 +1370,10 @@ RANK: [grade]`;
         <input id="bsh-set-specifics-wait" type="number" style="width:100%;box-sizing:border-box;margin-top:4px;padding:4px;">
       </label>
       <label style="display:block;margin-bottom:8px;">
+        SKUプレフィックス（例: AI → AI261206-1）
+        <input id="bsh-set-sku-prefix" type="text" placeholder="AI" style="width:100%;box-sizing:border-box;margin-top:4px;padding:4px;">
+      </label>
+      <label style="display:block;margin-bottom:8px;">
         使用するランク（例: Rank / Rank (サイズ有)）
         <input id="bsh-set-rank-system-name" type="text" style="width:100%;box-sizing:border-box;margin-top:4px;padding:4px;">
       </label>
@@ -1391,6 +1396,7 @@ RANK: [grade]`;
     box.querySelector('#bsh-set-category').value = settings.categoryName;
     box.querySelector('#bsh-set-category-wait').value = settings.categoryWaitMs;
     box.querySelector('#bsh-set-specifics-wait').value = settings.specificsWaitMs;
+    box.querySelector('#bsh-set-sku-prefix').value = settings.skuPrefix || DEFAULT_SETTINGS.skuPrefix;
     box.querySelector('#bsh-set-rank-system-name').value = settings.rankSystemName || DEFAULT_SETTINGS.rankSystemName;
     box.querySelector('#bsh-set-api-key').value = settings.claudeApiKey || '';
 
@@ -1400,6 +1406,7 @@ RANK: [grade]`;
       settings.categoryName = box.querySelector('#bsh-set-category').value || DEFAULT_SETTINGS.categoryName;
       settings.categoryWaitMs = parseInt(box.querySelector('#bsh-set-category-wait').value, 10) || DEFAULT_SETTINGS.categoryWaitMs;
       settings.specificsWaitMs = parseInt(box.querySelector('#bsh-set-specifics-wait').value, 10) || DEFAULT_SETTINGS.specificsWaitMs;
+      settings.skuPrefix = box.querySelector('#bsh-set-sku-prefix').value.trim() || DEFAULT_SETTINGS.skuPrefix;
       settings.rankSystemName = box.querySelector('#bsh-set-rank-system-name').value.trim() || DEFAULT_SETTINGS.rankSystemName;
       settings.claudeApiKey = box.querySelector('#bsh-set-api-key').value.trim();
       saveSettings(settings);
