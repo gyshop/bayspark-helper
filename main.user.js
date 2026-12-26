@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BaySpark Helper
 // @namespace    bayspark-helper
-// @version      1.68
+// @version      1.69
 // @description  BaySpark商品管理画面の一括処理を補助するツール
 // @match        https://bridgemencalendar.com/*
 // @run-at       document-idle
@@ -90,6 +90,62 @@
   function clearLog() {
     if (logEl) logEl.innerHTML = '';
     try { localStorage.removeItem(LOG_STORAGE_KEY); } catch (e) {}
+  }
+
+  /* ======================================================================
+   * 失敗一覧（処理ログとは別枠）
+   * ==================================================================== */
+
+  const FAIL_STORAGE_KEY = 'bayspark_helper_failures';
+  let failEl = null;
+  let toggleEl = null;
+
+  function loadFailures() {
+    try { return JSON.parse(localStorage.getItem(FAIL_STORAGE_KEY) || '[]'); } catch (e) { return []; }
+  }
+
+  function addFailure(reason) {
+    const heading = document.querySelector('h1');
+    const failures = loadFailures();
+    failures.push({
+      url: window.location.href,
+      title: heading ? heading.textContent.trim().slice(0, 60) : '',
+      reason,
+    });
+    localStorage.setItem(FAIL_STORAGE_KEY, JSON.stringify(failures));
+    renderFailures();
+  }
+
+  function clearFailures() {
+    localStorage.removeItem(FAIL_STORAGE_KEY);
+    renderFailures();
+  }
+
+  function renderFailures() {
+    const failures = loadFailures();
+    if (toggleEl) {
+      toggleEl.textContent = failures.length ? `BaySpark Helper（失敗${failures.length}件）` : 'BaySpark Helper';
+    }
+    if (!failEl) return;
+    failEl.innerHTML = '';
+    if (failures.length === 0) {
+      failEl.textContent = 'なし';
+      return;
+    }
+    failures.forEach((f, i) => {
+      const row = document.createElement('div');
+      row.style.marginBottom = '6px';
+      const link = document.createElement('a');
+      link.href = f.url;
+      link.target = '_blank';
+      link.textContent = `${i + 1}. ${f.title || f.url}`;
+      link.style.color = '#2563eb';
+      const reason = document.createElement('div');
+      reason.textContent = f.reason;
+      reason.style.color = '#b00020';
+      row.append(link, reason);
+      failEl.appendChild(row);
+    });
   }
 
   /* ======================================================================
@@ -908,7 +964,7 @@ RANK: [grade]`;
     const tab = Array.from(document.querySelectorAll('[role="tab"], button, a, li, span')).find(
       (el) => el.textContent.trim() === 'Item Specifics' && el.offsetParent !== null
     );
-    if (!tab) { log('Item Specificsタブが見つかりませんでした'); return; }
+    if (!tab) throw new Error('Item Specificsタブが見つかりませんでした');
 
     fireFullClick(tab);
     await sleep(1500);
@@ -1036,6 +1092,8 @@ RANK: [grade]`;
     const fields = await locateFields();
     if (!fields) throw new Error('補足情報入力欄が見つかりませんでした');
 
+    let warning = null;
+
     // Step 8: 既存値がある場合は上書き確認
     const existingValue = fields.suppInput.value || '';
     if (existingValue.trim()) {
@@ -1065,13 +1123,16 @@ RANK: [grade]`;
         setSelectValue(fields.rankSelect, opt.value);
         log(`Step10 完了: ランクを「${detectedRank}」に設定しました`);
       } else {
+        warning = `ランク「${detectedRank}」を設定できませんでした（補足情報は入力済み）`;
         log(`Step10: ランク「${detectedRank}」が見つかりません（選択肢: ${Array.from(fields.rankSelect.options).map((o) => o.text).join(', ')}）`);
       }
     } else if (detectedRank) {
-      log(`Step10: ランク「${detectedRank}」を検出しましたが、選択欄が見つかりませんでした`);
+      warning = `ランク「${detectedRank}」の選択欄が見つかりませんでした（補足情報は入力済み）`;
+      log(`Step10: ${warning}`);
     }
 
     log(`コンディションを入力しました ✓ [${elapsed()}]`);
+    return warning;
   }
 
   /* ======================================================================
@@ -1109,16 +1170,45 @@ RANK: [grade]`;
     return urls;
   }
 
-  // 保存ボタンをクリックして保存完了を待つ
+  // 保存ボタンをクリックし、保存の成否を確認して { ok, reason } を返す
   async function saveProductForm() {
     const saveBtn = Array.from(document.querySelectorAll('button')).find(
       (b) => b.textContent.trim() === '保存' && b.offsetParent !== null && !b.disabled
     );
-    if (!saveBtn) { log('保存ボタンが見つかりませんでした'); return false; }
-    fireFullClick(saveBtn);
-    log('保存しました');
-    await sleep(2500);
-    return true;
+    if (!saveBtn) return { ok: false, reason: '保存ボタンが見つかりませんでした' };
+
+    const errorMessages = () => Array.from(document.querySelectorAll('.fi-fo-field-wrp-error-message'));
+    const notifications = () => Array.from(document.querySelectorAll('.fi-no-notification'));
+    const oldErrors = new Set(errorMessages());
+    const oldNotifications = new Set(notifications());
+
+    // 保存後の一覧への移動が始まった = 保存成功。移動は止めて、呼び出し元が次の商品へ直接移動する
+    let redirected = false;
+    const onNavigate = (e) => {
+      if (e.destination.sameDocument || !e.cancelable) return;
+      redirected = true;
+      e.preventDefault();
+    };
+    if (window.navigation) window.navigation.addEventListener('navigate', onNavigate);
+
+    try {
+      fireFullClick(saveBtn);
+      const result = await waitFor(() => {
+        if (redirected) return { ok: true };
+        const error = errorMessages().find((el) => !oldErrors.has(el));
+        if (error) return { ok: false, reason: `保存エラー: ${error.textContent.trim().slice(0, 100)}` };
+        const notice = notifications().find((el) => !oldNotifications.has(el));
+        if (notice) {
+          const text = notice.textContent.trim().replace(/\s+/g, ' ');
+          if (/保存しました|保存されました|Saved/i.test(text)) return { ok: true };
+          if (/エラー|失敗|error|failed/i.test(text)) return { ok: false, reason: `保存エラー: ${text.slice(0, 100)}` };
+        }
+        return null;
+      }, 15000, 100);
+      return result || { ok: false, reason: '保存完了を確認できませんでした（内容を確認してください）' };
+    } finally {
+      if (window.navigation) window.navigation.removeEventListener('navigate', onNavigate);
+    }
   }
 
   // リストページでチェック済み商品を同じタブで順番に処理する
@@ -1131,6 +1221,7 @@ RANK: [grade]`;
       );
     }
     log(`${urls.length}件を順番に処理します`);
+    clearFailures();
     localStorage.setItem(AUTORUN_KEY, JSON.stringify({
       urls,
       index: 0,
@@ -1151,6 +1242,7 @@ RANK: [grade]`;
       );
     }
     log(`${urls.length}件のItem Specifics NA入力を開始します`);
+    clearFailures();
     localStorage.setItem(AUTORUN_KEY, JSON.stringify({
       urls,
       index: 0,
@@ -1215,27 +1307,30 @@ RANK: [grade]`;
     await sleep(1000); // Alpine の初期化を待つ
 
     try {
+      let warning = null;
       if (isNaMode) {
         await runFillNaSpecifics();
       } else {
-        await runAiConditionInput();
+        warning = await runAiConditionInput();
       }
-      await sleep(500);
-      // 保存前にリダイレクト期待フラグをセット
-      // Filamentがリダイレクトした場合もスクリプトが自分でナビゲートした場合も
-      // フラグはリストページ到達時にのみ削除する（競合対策）
+      await sleep(200);
+      // 移動の横取りができない場合に備えて、リダイレクト期待フラグは残しておく
       localStorage.setItem(AUTORUN_REDIRECT_KEY, '1');
-      await saveProductForm();
+      const saved = await saveProductForm();
+      if (!saved.ok) throw new Error(saved.reason);
+      if (warning) addFailure(warning);
       log(`${current + 1}件目の処理が完了しました`);
     } catch (e) {
       log(`エラー（スキップして次へ）: ${e.message}`);
+      addFailure(e.message);
     }
 
     if (nextIndex < total) {
       log(`次の商品へ移動します (${nextIndex + 1}/${total})`);
       window.location.href = queue.urls[nextIndex];
     } else {
-      log('全件の処理が完了しました。リストに戻ります...');
+      localStorage.removeItem(AUTORUN_REDIRECT_KEY);
+      log(`全件の処理が完了しました（失敗 ${loadFailures().length}件）。リストに戻ります...`);
       await sleep(500);
       if (queue.returnUrl) window.location.href = queue.returnUrl;
     }
@@ -1528,6 +1623,25 @@ RANK: [grade]`;
     logEl = logBox;
     restoreLogs();
 
+    const failTitle = document.createElement('div');
+    failTitle.textContent = '失敗した商品';
+    failTitle.style.cssText = 'margin-top:8px;font-weight:bold;font-size:12px;color:#b00020;';
+    panel.appendChild(failTitle);
+
+    const failBox = document.createElement('div');
+    failBox.style.cssText = 'margin-top:4px;max-height:160px;overflow-y:auto;background:#fff5f5;border:1px solid #f0c0c0;border-radius:4px;padding:6px;font-size:11px;word-break:break-all;';
+    panel.appendChild(failBox);
+    failEl = failBox;
+
+    const copyBtn = createButton('失敗URLをコピー', () => {
+      const urls = loadFailures().map((f) => f.url).join('\n');
+      if (!urls) return;
+      navigator.clipboard.writeText(urls).then(() => log('失敗URLをコピーしました'));
+    });
+    panel.appendChild(copyBtn);
+    panel.appendChild(createButton('失敗一覧を消去', () => clearFailures()));
+    renderFailures();
+
     return panel;
   }
 
@@ -1574,6 +1688,8 @@ RANK: [grade]`;
   function init() {
     const toggleBtn = createToggleButton();
     document.body.appendChild(toggleBtn);
+    toggleEl = toggleBtn;
+    renderFailures();
     console.log('[BaySpark Helper] 起動しました (v1.29)');
     // 編集ページで自動実行キューが残っていれば処理を続行する
     checkAutorunQueue();
