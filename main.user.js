@@ -1,11 +1,12 @@
 // ==UserScript==
 // @name         BaySpark Helper
 // @namespace    bayspark-helper
-// @version      1.69
+// @version      1.70
 // @description  BaySpark商品管理画面の一括処理を補助するツール
 // @match        https://bridgemencalendar.com/*
 // @run-at       document-idle
 // @grant        GM_xmlhttpRequest
+// @grant        unsafeWindow
 // @connect      api.anthropic.com
 // @updateURL    https://raw.githubusercontent.com/gyshop/bayspark-helper/main/main.user.js
 // @downloadURL  https://raw.githubusercontent.com/gyshop/bayspark-helper/main/main.user.js
@@ -1170,6 +1171,81 @@ RANK: [grade]`;
     return urls;
   }
 
+  // テーブルが内部に保持している「選択中の全レコードID」を読む（他ページの選択分を含む）
+  function readSelectedIds() {
+    const page = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+    if (!page.Alpine) return [];
+    for (const el of page.document.querySelectorAll('[x-data]')) {
+      let selected;
+      try { selected = page.Alpine.$data(el).selectedRecords; } catch (e) { continue; }
+      if (!selected) continue;
+      const ids = Array.from(selected, String);
+      if (ids.length > 0) return ids;
+    }
+    return [];
+  }
+
+  // 表示中の行の編集URLを雛形にして、選択中の全IDの編集URLを作る
+  function buildUrlsFromIds(ids) {
+    const idSet = new Set(ids);
+    for (const link of document.querySelectorAll('table tbody tr a[href]')) {
+      const url = new URL(link.href);
+      const segments = url.pathname.split('/');
+      const i = segments.findIndex((seg) => idSet.has(seg));
+      if (i < 0 || !segments.includes('edit')) continue;
+      return ids.map((id) => {
+        const next = segments.slice();
+        next[i] = id;
+        return url.origin + next.join('/');
+      });
+    }
+    return [];
+  }
+
+  // 一括処理の対象URLを集めて、件数を確認する（キャンセル時は空配列）
+  function collectTargetUrls(label) {
+    let urls = getCheckedEditUrls();
+    const counter = document.body.innerText.match(/([\d,]+)\s*件選択済み/);
+    const shownCount = counter ? parseInt(counter[1].replace(/,/g, ''), 10) : 0;
+
+    // 画面の選択件数が表示中の行より多い = 他ページも選択されている
+    if (shownCount > urls.length) {
+      const ids = readSelectedIds();
+      const allUrls = ids.length === shownCount ? buildUrlsFromIds(ids) : [];
+      if (allUrls.length !== shownCount) {
+        throw new Error(
+          `全ページ分の選択を読み取れませんでした（画面の表示 ${shownCount}件 / 読み取り ${ids.length}件）。処理は開始していません。`
+        );
+      }
+      urls = allUrls;
+    }
+
+    if (urls.length === 0) {
+      throw new Error(
+        'チェックされた商品の編集URLが取得できませんでした。\n' +
+        '商品管理リストでチェックボックスを選択した状態で実行してください。'
+      );
+    }
+    if (!window.confirm(`${label}: ${urls.length}件を処理します。よろしいですか？`)) {
+      log('キャンセルしました');
+      return [];
+    }
+    return urls;
+  }
+
+  // 一括処理中だけ表示する中止ボタン
+  function showStopButton() {
+    const btn = document.createElement('button');
+    btn.textContent = '⏹ 一括処理を中止';
+    btn.style.cssText = 'position:fixed;top:56px;right:220px;padding:8px 14px;background:#dc2626;color:#fff;border:none;border-radius:6px;font-size:13px;font-weight:bold;cursor:pointer;z-index:999999;box-shadow:0 2px 6px rgba(0,0,0,0.3);';
+    btn.addEventListener('click', () => {
+      localStorage.removeItem(AUTORUN_KEY);
+      btn.textContent = 'この商品の後で中止します';
+      btn.disabled = true;
+    });
+    document.body.appendChild(btn);
+  }
+
   // 保存ボタンをクリックし、保存の成否を確認して { ok, reason } を返す
   async function saveProductForm() {
     const saveBtn = Array.from(document.querySelectorAll('button')).find(
@@ -1213,13 +1289,8 @@ RANK: [grade]`;
 
   // リストページでチェック済み商品を同じタブで順番に処理する
   async function runBulkAiConditionInput() {
-    const urls = getCheckedEditUrls();
-    if (urls.length === 0) {
-      throw new Error(
-        'チェックされた商品の編集URLが取得できませんでした。\n' +
-        '商品管理リストでチェックボックスを選択した状態で実行してください。'
-      );
-    }
+    const urls = collectTargetUrls('AI一括');
+    if (urls.length === 0) return;
     log(`${urls.length}件を順番に処理します`);
     clearFailures();
     localStorage.setItem(AUTORUN_KEY, JSON.stringify({
@@ -1234,13 +1305,8 @@ RANK: [grade]`;
   }
 
   async function runBulkNaSpecifics() {
-    const urls = getCheckedEditUrls();
-    if (urls.length === 0) {
-      throw new Error(
-        'チェックされた商品の編集URLが取得できませんでした。\n' +
-        '商品管理リストでチェックボックスを選択した状態で実行してください。'
-      );
-    }
+    const urls = collectTargetUrls('NA一括');
+    if (urls.length === 0) return;
     log(`${urls.length}件のItem Specifics NA入力を開始します`);
     clearFailures();
     localStorage.setItem(AUTORUN_KEY, JSON.stringify({
@@ -1294,6 +1360,7 @@ RANK: [grade]`;
       localStorage.removeItem(AUTORUN_KEY);
     }
 
+    showStopButton();
     const isNaMode = queue.type === 'na';
     const modeLabel = isNaMode ? 'NA入力一括処理' : 'AI一括処理';
     log(`${modeLabel}: ${current + 1} / ${total} 件目`);
@@ -1325,7 +1392,11 @@ RANK: [grade]`;
       addFailure(e.message);
     }
 
-    if (nextIndex < total) {
+    if (nextIndex < total && !localStorage.getItem(AUTORUN_KEY)) {
+      localStorage.removeItem(AUTORUN_REDIRECT_KEY);
+      log(`中止しました（${current + 1} / ${total} 件目まで処理、失敗 ${loadFailures().length}件）`);
+      if (queue.returnUrl) window.location.href = queue.returnUrl;
+    } else if (nextIndex < total) {
       log(`次の商品へ移動します (${nextIndex + 1}/${total})`);
       window.location.href = queue.urls[nextIndex];
     } else {
