@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BaySpark Helper
 // @namespace    bayspark-helper
-// @version      1.67
+// @version      1.68
 // @description  BaySpark商品管理画面の一括処理を補助するツール
 // @match        https://bridgemencalendar.com/*
 // @run-at       document-idle
@@ -127,6 +127,27 @@
       await sleep(intervalMs);
     }
     return null;
+  }
+
+  // 画面の入力欄が変化しなくなるまで待つ（固定時間待ちの代わり）
+  async function waitStable({ minMs = 300, stableMs = 400, maxMs = 3000 } = {}) {
+    const snapshot = () => Array.from(document.querySelectorAll('input, select, textarea, [contenteditable="true"]'))
+      .filter((el) => el.offsetParent !== null && !el.closest('#bsh-panel'))
+      .map((el) => (el.value !== undefined ? el.value : el.innerText))
+      .join('\u0001');
+    const start = Date.now();
+    let last = snapshot();
+    let changedAt = Date.now();
+    while (Date.now() - start < maxMs) {
+      await sleep(100);
+      const current = snapshot();
+      if (current !== last) {
+        last = current;
+        changedAt = Date.now();
+      } else if (Date.now() - start >= minMs && Date.now() - changedAt >= stableMs) {
+        return;
+      }
+    }
   }
 
   function fireFullClick(el) {
@@ -789,7 +810,7 @@ RANK: [grade]`;
     if (!tab) { log('AI参照データタブが見つかりませんでした'); return null; }
 
     fireFullClick(tab);
-    await sleep(1000); // Filament/Alpine の表示切替を待つ
+    await waitStable(); // Filament/Alpine の表示切替を待つ
 
     // フォームフィールド（input.value, textarea.value, contenteditable.innerText）から値を収集する
     // panel.innerText では input/textarea の値が取れないため
@@ -912,6 +933,8 @@ RANK: [grade]`;
   }
 
   async function runAiConditionInput() {
+    const startedAt = Date.now();
+    const elapsed = () => `${((Date.now() - startedAt) / 1000).toFixed(1)}秒`;
     log('AIコンディション入力を開始します');
 
     // Step 1: AI参照データを先に取得する（タブ切り替えが発生するため最初に行う）
@@ -921,13 +944,81 @@ RANK: [grade]`;
     if (!refData || refData.trim().length < 10) {
       throw new Error('AI参照データが取得できませんでした。商品個別編集画面で実行してください。');
     }
-    log(`Step1 完了: AI参照データ取得（${refData.trim().length}文字）`);
+    log(`Step1 完了: AI参照データ取得（${refData.trim().length}文字） [${elapsed()}]`);
 
-    // Step 2: Claude API 呼び出し
+    // Step 2: Claude API 呼び出し（待たずにランク情報タブの準備を並行して進める）
     setProgress('AIでコンディションを解析中...');
     log('Step2: Claude APIを呼び出します');
-    const aiResponse = await callClaudeAPI(refData);
-    log('Step2 完了: AI解析完了');
+    const apiPromise = callClaudeAPI(refData).then(
+      (text) => ({ text }),
+      (error) => ({ error })
+    );
+
+    // Step 4: ランク情報タブを開く
+    log('Step4: ランク情報タブを探します');
+    const rankTab = findRankInfoTab();
+    if (!rankTab) throw new Error('ランク情報タブが見つかりませんでした');
+    fireFullClick(rankTab);
+    await waitFor(() => Array.from(document.querySelectorAll('label')).find(
+      (l) => l.offsetParent !== null && l.textContent.includes('使用するランク')
+    ), 3000, 100);
+    await sleep(200);
+    log(`Step4 完了: ランク情報タブを開きました [${elapsed()}]`);
+
+    // Step 5: 使用するランクを設定する（これによりエントリフォームが表示される）
+    const rankSystemName = settings.rankSystemName || DEFAULT_SETTINGS.rankSystemName;
+    log(`Step5: 使用するランクを「${rankSystemName}」に設定します`);
+    await setRankSystemSelect(rankSystemName);
+    // 既存エントリの表示が遅れると二重追加になるため、最短待ち時間は短くしすぎない
+    await waitStable({ minMs: 800, stableMs: 300 });
+    log(`Step5 完了 [${elapsed()}]`);
+
+    // Step 6: 使用するランク設定後に既存エントリを確認し、なければ追加
+    log('Step6: 既存のRankエントリを確認します');
+    const findRankInput = () => Array.from(document.querySelectorAll('input[type="text"]')).find(
+      (el) => el.offsetParent !== null && el.value.trim() === rankSystemName
+    );
+
+    if (findRankInput()) {
+      log(`Step6: 既存の「${rankSystemName}」エントリが見つかりました（追加スキップ）`);
+    } else {
+      const addRankBtn = Array.from(document.querySelectorAll('button')).find(
+        (btn) => btn.offsetParent !== null && btn.textContent.trim().includes('ランク情報を追加')
+      );
+      if (addRankBtn) {
+        const countBefore = findAllRankEntries().length;
+        fireFullClick(addRankBtn);
+        log('Step6 完了: ランク情報を追加をクリックしました');
+        // 新しいエントリが現れる前に既存の別エントリを掴まないようにする
+        await waitFor(() => findAllRankEntries().length > countBefore, 5000, 200);
+        await waitStable({ minMs: 200, stableMs: 300 });
+      } else {
+        log('Step6: ランク情報を追加ボタンが見つかりませんでした');
+      }
+    }
+
+    // Step 7: フォームフィールドを取得（補足情報が出るまで待つ）
+    log('Step7: フォームフィールドを待ちます');
+    const locateFields = () => waitFor(() => {
+      // 項目名=rankSystemName の input を起点に関連フィールドを探す
+      const targetInput = findRankInput();
+      if (targetInput) {
+        const entry = getEntryFieldsFromItemNameInput(targetInput);
+        if (entry.suppInput) return entry;
+      }
+      // 新規追加の場合: 最後の空の 項目名 input を使う
+      const allEntries = findAllRankEntries();
+      const last = allEntries[allEntries.length - 1];
+      return (last && last.suppInput) ? last : null;
+    }, 5000, 300);
+    if (!(await locateFields())) throw new Error('補足情報入力欄が見つかりませんでした');
+    log(`Step7 完了: フォームフィールドが見つかりました [${elapsed()}]`);
+
+    // AIの解析結果を待つ
+    const api = await apiPromise;
+    if (api.error) throw api.error;
+    const aiResponse = api.text;
+    log(`Step2 完了: AI解析完了 [${elapsed()}]`);
 
     // Step 3: RANK行を抽出して本文から除去
     let conditionText = aiResponse;
@@ -941,60 +1032,9 @@ RANK: [grade]`;
       log('Step3: ランク記載なし');
     }
 
-    // Step 4: ランク情報タブを開く
-    log('Step4: ランク情報タブを探します');
-    const rankTab = findRankInfoTab();
-    if (!rankTab) throw new Error('ランク情報タブが見つかりませんでした');
-    fireFullClick(rankTab);
-    log('Step4 完了: ランク情報タブを開きました');
-    await sleep(800);
-
-    // Step 5: 使用するランクを設定する（これによりエントリフォームが表示される）
-    const rankSystemName = settings.rankSystemName || DEFAULT_SETTINGS.rankSystemName;
-    log(`Step5: 使用するランクを「${rankSystemName}」に設定します`);
-    await setRankSystemSelect(rankSystemName);
-    log('Step5 完了');
-    await sleep(800); // フォームが表示されるのを待つ
-
-    // Step 6: 使用するランク設定後に既存エントリを確認し、なければ追加
-    log('Step6: 既存のRankエントリを確認します');
-    const existingItemInput = Array.from(document.querySelectorAll('input[type="text"]')).find(
-      (el) => el.offsetParent !== null && el.value.trim() === rankSystemName
-    );
-
-    if (existingItemInput) {
-      log(`Step6: 既存の「${rankSystemName}」エントリが見つかりました（追加スキップ）`);
-    } else {
-      const addRankBtn = Array.from(document.querySelectorAll('button')).find(
-        (b) => b.offsetParent !== null && b.textContent.trim().includes('ランク情報を追加')
-      );
-      if (addRankBtn) {
-        fireFullClick(addRankBtn);
-        log('Step6 完了: ランク情報を追加をクリックしました');
-        await sleep(1000);
-      } else {
-        log('Step6: ランク情報を追加ボタンが見つかりませんでした');
-      }
-    }
-
-    // Step 7: フォームフィールドを取得（補足情報が出るまで待つ）
-    log('Step7: フォームフィールドを待ちます');
-    const fields = await waitFor(() => {
-      // 項目名=rankSystemName の input を起点に関連フィールドを探す
-      const targetInput = Array.from(document.querySelectorAll('input[type="text"]')).find(
-        (el) => el.offsetParent !== null && el.value.trim() === rankSystemName
-      );
-      if (targetInput) {
-        const entry = getEntryFieldsFromItemNameInput(targetInput);
-        if (entry.suppInput) return entry;
-      }
-      // 新規追加の場合: 最後の空の 項目名 input を使う
-      const allEntries = findAllRankEntries();
-      const last = allEntries[allEntries.length - 1];
-      return (last && last.suppInput) ? last : null;
-    }, 5000, 300);
-    if (!fields || !fields.suppInput) throw new Error('補足情報入力欄が見つかりませんでした');
-    log('Step7 完了: フォームフィールドが見つかりました');
+    // 解析待ちの間に画面が再描画されることがあるので、入力欄を取り直す
+    const fields = await locateFields();
+    if (!fields) throw new Error('補足情報入力欄が見つかりませんでした');
 
     // Step 8: 既存値がある場合は上書き確認
     const existingValue = fields.suppInput.value || '';
@@ -1031,7 +1071,7 @@ RANK: [grade]`;
       log(`Step10: ランク「${detectedRank}」を検出しましたが、選択欄が見つかりませんでした`);
     }
 
-    log('コンディションを入力しました ✓');
+    log(`コンディションを入力しました ✓ [${elapsed()}]`);
   }
 
   /* ======================================================================
@@ -1167,7 +1207,12 @@ RANK: [grade]`;
     log(`${modeLabel}: ${current + 1} / ${total} 件目`);
     setProgress(`${modeLabel}中 (${current + 1}/${total})...`);
 
-    await sleep(isNaMode ? 3000 : 3000);
+    // 固定3秒の代わりに、読み込み完了と対象タブの表示を待つ
+    const tabName = isNaMode ? 'Item Specifics' : 'AI参照データ';
+    await waitFor(() => document.readyState === 'complete' && Array.from(
+      document.querySelectorAll('[role="tab"], button, a, li, span')
+    ).find((el) => el.textContent.trim() === tabName && el.offsetParent !== null), 8000, 100);
+    await sleep(1000); // Alpine の初期化を待つ
 
     try {
       if (isNaMode) {
