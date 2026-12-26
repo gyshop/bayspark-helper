@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BaySpark Helper
 // @namespace    bayspark-helper
-// @version      1.70
+// @version      1.71
 // @description  BaySpark商品管理画面の一括処理を補助するツール
 // @match        https://bridgemencalendar.com/*
 // @run-at       document-idle
@@ -646,9 +646,25 @@ TASK: From the provided reference data, extract two things:
    - Do NOT extract rank from a grade criteria table in the data
    - Always output a RANK line
 
-Output format — condition text first, then one RANK line at the end:
+Output format — plain text only (no markdown, no ** and no headings such as "CONDITION TEXT:").
+Condition text first, then one RANK line at the end:
 [condition text]
 RANK: [grade]`;
+
+  // AIの回答を本文とランクに分ける（装飾や見出しが付いていても読み取る）
+  function parseAiResponse(text) {
+    const plain = text.replace(/\*\*|__|`/g, '').replace(/^#+\s*/gm, '');
+    const rankLine = /^[ \t>\-•]*(?:\d+\.[ \t]*)?RANK(?:[ \t]+GRADE)?[ \t]*[:：][ \t]*\[?[ \t]*(AB|BC|S|A|B|C|D)(?![A-Za-z])[^\n]*$/gim;
+    const matches = [...plain.matchAll(rankLine)];
+    const rank = matches.length ? matches[matches.length - 1][1].toUpperCase() : null;
+    const conditionText = plain
+      .replace(rankLine, '')
+      .replace(/^[ \t]*(?:\d+\.[ \t]*)?CONDITION TEXT(?:[ \t]*\([^)\n]*\))?[ \t]*[:：][ \t]*/gim, '')
+      .replace(/^[ \t]*-{3,}[ \t]*$/gm, '')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+    return { rank, conditionText };
+  }
 
   async function callClaudeAPI(productDescription) {
     const apiKey = settings.claudeApiKey;
@@ -670,7 +686,7 @@ RANK: [grade]`;
 
     const requestData = JSON.stringify({
       model: 'claude-haiku-4-5-20251001',
-      max_tokens: 600,
+      max_tokens: 1000,
       system: AI_CONDITION_SYSTEM_PROMPT,
       messages: [{ role: 'user', content: `Product description:\n${cleaned}` }],
     });
@@ -1077,17 +1093,15 @@ RANK: [grade]`;
     const aiResponse = api.text;
     log(`Step2 完了: AI解析完了 [${elapsed()}]`);
 
-    // Step 3: RANK行を抽出して本文から除去
-    let conditionText = aiResponse;
-    let detectedRank = null;
-    const rankMatch = aiResponse.match(/^RANK:\s*([A-Za-z]+)\s*$/m);
-    if (rankMatch) {
-      detectedRank = rankMatch[1].trim().toUpperCase();
-      conditionText = aiResponse.replace(/^RANK:\s*[A-Za-z]+\s*\n?/m, '').trim();
-      log(`Step3: ランクを検出しました: ${detectedRank}`);
-    } else {
-      log('Step3: ランク記載なし');
+    // Step 3: 本文とランクに分ける（ランクがなければ1回だけ聞き直す）
+    let parsed = parseAiResponse(aiResponse);
+    if (!parsed.rank) {
+      log('Step3: ランクを読み取れないため、AIに聞き直します');
+      parsed = parseAiResponse(await callClaudeAPI(refData));
     }
+    if (!parsed.rank) throw new Error('AIの回答からランクを読み取れませんでした（保存していません）');
+    const { conditionText, rank: detectedRank } = parsed;
+    log(`Step3: ランクを検出しました: ${detectedRank}`);
 
     // 解析待ちの間に画面が再描画されることがあるので、入力欄を取り直す
     const fields = await locateFields();
@@ -1300,6 +1314,16 @@ RANK: [grade]`;
       returnUrl: window.location.href,
     }));
     log('1件目に移動します...');
+    await sleep(300);
+    window.location.href = urls[0];
+  }
+
+  async function runRetryFailures() {
+    const urls = [...new Set(loadFailures().map((f) => f.url))];
+    if (urls.length === 0) throw new Error('失敗した商品はありません');
+    if (!window.confirm(`失敗分をAI一括でやり直し: ${urls.length}件を処理します。よろしいですか？`)) return;
+    clearFailures();
+    localStorage.setItem(AUTORUN_KEY, JSON.stringify({ urls, index: 0, type: 'ai', returnUrl: window.location.href }));
     await sleep(300);
     window.location.href = urls[0];
   }
@@ -1710,6 +1734,7 @@ RANK: [grade]`;
       navigator.clipboard.writeText(urls).then(() => log('失敗URLをコピーしました'));
     });
     panel.appendChild(copyBtn);
+    panel.appendChild(createButton('失敗分をAIでやり直す', wrapAction('失敗分のやり直し', runRetryFailures)));
     panel.appendChild(createButton('失敗一覧を消去', () => clearFailures()));
     renderFailures();
 
