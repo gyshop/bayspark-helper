@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BaySpark Helper
 // @namespace    bayspark-helper
-// @version      1.74
+// @version      1.75
 // @description  BaySpark商品管理画面の一括処理を補助するツール
 // @match        https://bridgemencalendar.com/*
 // @run-at       document-idle
@@ -1066,7 +1066,7 @@ RANK: [grade]`;
       );
       if (addRankBtn) {
         const countBefore = findAllRankEntries().length;
-        fireFullClick(addRankBtn);
+        addRankBtn.click(); // 2回クリックすると項目が二重に追加される
         log('Step6 完了: ランク情報を追加をクリックしました');
         // 新しいエントリが現れる前に既存の別エントリを掴まないようにする
         await waitFor(() => findAllRankEntries().length > countBefore, 5000, 200);
@@ -1598,7 +1598,7 @@ RANK: [grade]`;
         const next = findNextPageButton();
         if (!next) throw new Error('次のページのボタンが見つからないため停止しました');
         const previousTo = range.to;
-        fireFullClick(next);
+        next.click(); // fireFullClickは2回クリックになるため使わない
         const moved = await waitFor(() => {
           const current = readPageRange();
           return current && current.from === previousTo + 1 ? current : null;
