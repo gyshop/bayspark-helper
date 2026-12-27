@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BaySpark Helper
 // @namespace    bayspark-helper
-// @version      1.73
+// @version      1.74
 // @description  BaySpark商品管理画面の一括処理を補助するツール
 // @match        https://bridgemencalendar.com/*
 // @run-at       document-idle
@@ -1630,7 +1630,7 @@ RANK: [grade]`;
       return;
     }
 
-    log('一括処理を開始します');
+    log(`一括処理を開始します（v${GM_info.script.version}、SKU入力 ${skuPages}ページ分）`);
 
     // SKU入力ポップアップを閉じた直後はページ側の状態が不安定なため、少し待機する
     await sleep(800);
@@ -1810,7 +1810,7 @@ RANK: [grade]`;
     ].join(';');
 
     const title = document.createElement('div');
-    title.textContent = 'BaySpark Helper パネル';
+    title.textContent = `BaySpark Helper パネル v${GM_info.script.version}`;
     title.style.cssText = 'font-weight:bold;margin-bottom:8px;';
     panel.appendChild(title);
 
