@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BaySpark Helper
 // @namespace    bayspark-helper
-// @version      1.71
+// @version      1.72
 // @description  BaySpark商品管理画面の一括処理を補助するツール
 // @match        https://bridgemencalendar.com/*
 // @run-at       document-idle
@@ -1464,13 +1464,136 @@ RANK: [grade]`;
     return pendingSkuInfo;
   }
 
+  // Livewireの通信中の件数を数える（SKUの保存完了を待つため）
+  let pendingCommits = 0;
+  let commitHooked = false;
+
+  function hookLivewireCommits() {
+    if (commitHooked) return true;
+    const page = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+    if (!page.Livewire || !page.Livewire.hook) return false;
+    page.Livewire.hook('commit', ({ succeed, fail }) => {
+      pendingCommits++;
+      succeed(() => { pendingCommits--; });
+      fail(() => { pendingCommits--; });
+    });
+    commitHooked = true;
+    return true;
+  }
+
+  // 通信が1秒間なくなるまで待つ
+  async function waitForSaveIdle() {
+    if (!commitHooked) {
+      await sleep(8000);
+      return true;
+    }
+    const start = Date.now();
+    let idleSince = Date.now();
+    while (Date.now() - start < 90000) {
+      await sleep(100);
+      if (pendingCommits > 0) idleSince = Date.now();
+      else if (Date.now() - idleSince >= 1000) return true;
+    }
+    return false;
+  }
+
+  // 「776件中601件目から700件目を表示」を読み取る
+  function readPageRange() {
+    const m = document.body.innerText.match(/([\d,]+)\s*件中\s*([\d,]+)\s*件目から\s*([\d,]+)\s*件目/);
+    if (!m) return null;
+    const [total, from, to] = m.slice(1).map((v) => parseInt(v.replace(/,/g, ''), 10));
+    return { total, from, to };
+  }
+
+  function findNextPageButton() {
+    const found = Array.from(document.querySelectorAll(
+      '.fi-pagination-next-btn, .fi-pagination [rel="next"], .fi-pagination [wire\\:click*="nextPage"]'
+    )).find((el) => el.offsetParent !== null);
+    if (!found) return null;
+    return found.matches('button, a') ? found : found.querySelector('button, a');
+  }
+
   async function runSkuOnly() {
     const info = promptSkuInfo();
     if (!info) {
       log('SKU入力がキャンセルされました');
       return;
     }
-    await fillSkuSequence(info.skuCode, info.startNumber);
+
+    let range = readPageRange();
+    let pages = 1;
+    if (range && range.total > range.to) {
+      const perPage = range.to - range.from + 1;
+      const maxPages = Math.ceil((range.total - range.from + 1) / perPage);
+      const answer = window.prompt(
+        `このページから何ページ分を入力しますか？（最大 ${maxPages}）\n\n` +
+        '※SKUや更新日時の順で並べていると番号がずれます。SKUを変えても順番が変わらない並びで実行してください。',
+        String(maxPages)
+      );
+      if (answer === null) { log('SKU入力がキャンセルされました'); return; }
+      pages = Math.min(maxPages, Math.max(1, parseInt(answer, 10) || 1));
+      const count = Math.min(range.total - range.from + 1, perPage * pages);
+      const last = info.startNumber + count - 1;
+      if (!window.confirm(`${info.skuCode}-${info.startNumber} ～ ${info.skuCode}-${last} を ${count}件に入力します。よろしいですか？`)) {
+        log('SKU入力がキャンセルされました');
+        return;
+      }
+    }
+
+    if (pages === 1) {
+      await fillSkuSequence(info.skuCode, info.startNumber);
+      return;
+    }
+
+    if (!hookLivewireCommits()) log('保存完了を検知できないため、ページごとに8秒待ちます');
+
+    let stop = false;
+    const stopBtn = document.createElement('button');
+    stopBtn.textContent = '⏹ SKU入力を中止';
+    stopBtn.style.cssText = 'position:fixed;top:56px;right:220px;padding:8px 14px;background:#dc2626;color:#fff;border:none;border-radius:6px;font-size:13px;font-weight:bold;cursor:pointer;z-index:999999;';
+    stopBtn.addEventListener('click', () => {
+      stop = true;
+      stopBtn.textContent = 'このページの後で中止します';
+      stopBtn.disabled = true;
+    });
+    document.body.appendChild(stopBtn);
+
+    try {
+      let number = info.startNumber;
+      for (let page = 1; page <= pages; page++) {
+        const inputs = findSkuInputs();
+        if (inputs.length === 0 || inputs.length !== range.to - range.from + 1) {
+          throw new Error(`SKU欄の数（${inputs.length}件）がページの件数と合わないため停止しました`);
+        }
+        log(`${page} / ${pages} ページ目（${number}番から）`);
+        await fillSkuSequence(info.skuCode, number);
+        if (!(await waitForSaveIdle())) throw new Error(`${page}ページ目の保存が終わらないため停止しました`);
+
+        const wrong = findSkuInputs().filter((el, i) => el.value !== `${info.skuCode}-${number + i}`).length;
+        if (wrong > 0) {
+          throw new Error(`${page}ページ目で${wrong}件のSKUが想定と違います（並び順が変わった可能性）。停止しました`);
+        }
+        number += inputs.length;
+        pendingSkuInfo = { skuCode: info.skuCode, startNumber: number };
+
+        if (page === pages || stop) break;
+
+        const next = findNextPageButton();
+        if (!next) throw new Error('次のページのボタンが見つからないため停止しました');
+        const previousTo = range.to;
+        fireFullClick(next);
+        const moved = await waitFor(() => {
+          const current = readPageRange();
+          return current && current.from === previousTo + 1 ? current : null;
+        }, 30000, 200);
+        if (!moved) throw new Error('次のページに移動できないため停止しました');
+        range = moved;
+        await waitStable({ minMs: 800, stableMs: 500, maxMs: 8000 });
+      }
+      log(`SKU入力を終了しました（次の番号: ${number}）`);
+    } finally {
+      stopBtn.remove();
+    }
   }
 
   /* ======================================================================
