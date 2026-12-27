@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BaySpark Helper
 // @namespace    bayspark-helper
-// @version      1.75
+// @version      1.76
 // @description  BaySpark商品管理画面の一括処理を補助するツール
 // @match        https://bridgemencalendar.com/*
 // @run-at       document-idle
@@ -547,12 +547,6 @@
   }
 
   async function runCategoryChange() {
-    const skuPages = planSkuPages(info);
-    if (!skuPages) {
-      log('一括処理を中止しました');
-      return;
-    }
-
     const categoryName = await promptCategoryName();
     if (!categoryName) {
       log('カテゴリ選択がキャンセルされました');
@@ -1621,6 +1615,12 @@ RANK: [grade]`;
     const info = promptSkuInfo();
     if (!info) {
       log('SKU入力がキャンセルされたため、一括処理を中止しました');
+      return;
+    }
+
+    const skuPages = planSkuPages(info);
+    if (!skuPages) {
+      log('一括処理を中止しました');
       return;
     }
 
