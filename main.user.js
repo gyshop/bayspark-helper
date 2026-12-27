@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BaySpark Helper
 // @namespace    bayspark-helper
-// @version      1.72
+// @version      1.73
 // @description  BaySpark商品管理画面の一括処理を補助するツール
 // @match        https://bridgemencalendar.com/*
 // @run-at       document-idle
@@ -547,6 +547,12 @@
   }
 
   async function runCategoryChange() {
+    const skuPages = planSkuPages(info);
+    if (!skuPages) {
+      log('一括処理を中止しました');
+      return;
+    }
+
     const categoryName = await promptCategoryName();
     if (!categoryName) {
       log('カテゴリ選択がキャンセルされました');
@@ -1513,14 +1519,9 @@ RANK: [grade]`;
     return found.matches('button, a') ? found : found.querySelector('button, a');
   }
 
-  async function runSkuOnly() {
-    const info = promptSkuInfo();
-    if (!info) {
-      log('SKU入力がキャンセルされました');
-      return;
-    }
-
-    let range = readPageRange();
+  // 何ページ分入力するかを確認する（キャンセル時は null）
+  function planSkuPages(info) {
+    const range = readPageRange();
     let pages = 1;
     if (range && range.total > range.to) {
       const perPage = range.to - range.from + 1;
@@ -1530,21 +1531,37 @@ RANK: [grade]`;
         '※SKUや更新日時の順で並べていると番号がずれます。SKUを変えても順番が変わらない並びで実行してください。',
         String(maxPages)
       );
-      if (answer === null) { log('SKU入力がキャンセルされました'); return; }
+      if (answer === null) { log('SKU入力がキャンセルされました'); return null; }
       pages = Math.min(maxPages, Math.max(1, parseInt(answer, 10) || 1));
       const count = Math.min(range.total - range.from + 1, perPage * pages);
       const last = info.startNumber + count - 1;
       if (!window.confirm(`${info.skuCode}-${info.startNumber} ～ ${info.skuCode}-${last} を ${count}件に入力します。よろしいですか？`)) {
         log('SKU入力がキャンセルされました');
-        return;
+        return null;
       }
     }
 
+    return pages;
+  }
+
+  async function runSkuOnly() {
+    const info = promptSkuInfo();
+    const pages = info ? planSkuPages(info) : null;
+    if (!pages) {
+      if (!info) log('SKU入力がキャンセルされました');
+      return;
+    }
+    await fillSkuAcrossPages(info, pages);
+  }
+
+  async function fillSkuAcrossPages(info, pages) {
     if (pages === 1) {
       await fillSkuSequence(info.skuCode, info.startNumber);
       return;
     }
 
+    let range = readPageRange();
+    if (!range) throw new Error('ページの件数表示が読み取れないため停止しました');
     if (!hookLivewireCommits()) log('保存完了を検知できないため、ページごとに8秒待ちます');
 
     let stop = false;
@@ -1636,7 +1653,7 @@ RANK: [grade]`;
     await sleep(2500);
 
     log('SKU連番入力を実行します');
-    await fillSkuSequence(info.skuCode, info.startNumber);
+    await fillSkuAcrossPages(info, skuPages);
 
     log('一括処理が完了しました');
   }
