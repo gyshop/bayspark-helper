@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BaySpark Helper
 // @namespace    bayspark-helper
-// @version      1.76
+// @version      1.77
 // @description  BaySpark商品管理画面の一括処理を補助するツール
 // @match        https://bridgemencalendar.com/*
 // @run-at       document-idle
@@ -388,6 +388,7 @@
       const seq = startNumber + i;
       const value = `${skuCode}-${seq}`;
       setInputValue(input, value);
+      localStorage.setItem(LAST_SKU_KEY, JSON.stringify({ skuCode, number: seq }));
 
       setProgress(`SKU入力中: ${i + 1} / ${inputs.length}`);
       await sleep(150);
@@ -1436,6 +1437,15 @@ RANK: [grade]`;
    * ==================================================================== */
 
   let pendingSkuInfo = null;
+  const LAST_SKU_KEY = 'bayspark_helper_last_sku'; // 最後に入力したSKU
+
+  function loadLastSku() {
+    try {
+      return JSON.parse(localStorage.getItem(LAST_SKU_KEY));
+    } catch (e) {
+      return null;
+    }
+  }
 
   // 今日の日付をYYMMDD形式で返す（SKUコードの初期値に使用）
   function getTodayCode() {
@@ -1451,7 +1461,12 @@ RANK: [grade]`;
     const skuCode = window.prompt('SKUコードを入力してください', defaultSkuCode);
     if (skuCode === null) return null;
 
-    const startStr = window.prompt('開始番号を入力してください', pendingSkuInfo ? String(pendingSkuInfo.startNumber) : '1');
+    // 前回と同じSKUコードなら続きの番号を、違うコードなら1を初期表示する
+    const last = loadLastSku();
+    const startStr = window.prompt(
+      '開始番号を入力してください' + (last ? `\n（前回の最後: ${last.skuCode}-${last.number}）` : ''),
+      last && last.skuCode === skuCode ? String(last.number + 1) : '1'
+    );
     if (startStr === null) return null;
 
     const startNumber = parseInt(startStr, 10);
