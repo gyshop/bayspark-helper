@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BaySpark Helper
 // @namespace    bayspark-helper
-// @version      1.77
+// @version      1.78
 // @description  BaySpark商品管理画面の一括処理を補助するツール
 // @match        https://bridgemencalendar.com/*
 // @run-at       document-idle
@@ -1217,6 +1217,29 @@ RANK: [grade]`;
     return [];
   }
 
+  // SKU番号の若い順に処理できるように並べ替える。他ページのSKUは読めないため、
+  // 表示中の行から「IDが大きいほどSKU番号が大きいか小さいか」を判定してIDで並べる
+  function orderBySku(urls) {
+    const idOf = (url) => {
+      const m = new URL(url, location.origin).pathname.match(/\/(\d+)\/edit/);
+      return m ? Number(m[1]) : NaN;
+    };
+    const visible = [];
+    findSkuInputs().forEach((input) => {
+      const link = input.closest('tr')?.querySelector('a[href*="/edit"]');
+      const no = input.value.match(/-(\d+)$/);
+      if (link && no) visible.push({ id: idOf(link.href), no: Number(no[1]) });
+    });
+    visible.sort((a, b) => a.id - b.id);
+    let score = 0;
+    for (let i = 1; i < visible.length; i++) score += Math.sign(visible[i].no - visible[i - 1].no);
+    if (score === 0 || urls.some((url) => Number.isNaN(idOf(url)))) {
+      log('SKU番号から順番を判定できないため、選択された順で処理します');
+      return urls;
+    }
+    return [...urls].sort((a, b) => Math.sign(score) * (idOf(a) - idOf(b)));
+  }
+
   // 一括処理の対象URLを集めて、件数を確認する（キャンセル時は空配列）
   function collectTargetUrls(label) {
     let urls = getCheckedEditUrls();
@@ -1241,7 +1264,8 @@ RANK: [grade]`;
         '商品管理リストでチェックボックスを選択した状態で実行してください。'
       );
     }
-    if (!window.confirm(`${label}: ${urls.length}件を処理します。よろしいですか？`)) {
+    urls = orderBySku(urls);
+    if (!window.confirm(`${label}: ${urls.length}件をSKU番号の若い順に処理します。よろしいですか？`)) {
       log('キャンセルしました');
       return [];
     }
